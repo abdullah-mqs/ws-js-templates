@@ -1,0 +1,43 @@
+import { Button } from "std-widgets.slint";
+
+export component App inherits Window {
+    title: "WS-JS Spike";
+    in property <length> w: 480px;
+    in property <length> h: 300px;
+
+    preferred-width: root.w;
+    preferred-height: root.h;
+    background: #8a1911;
+
+    in property <string> message: "Button dabao";
+    in property <string> label: "Count: 0";
+    callback increment();
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 16px;
+        padding: 24px;
+
+        Text {
+            text: root.message;
+            color: #e2e8f0;
+            font-size: 20px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: root.label;
+            color: #facc15;
+            font-size: 28px;
+            horizontal-alignment: center;
+        }
+
+        Button {
+            text: "Dabao";
+            clicked => {
+                root.increment();
+            }
+        }
+    }
+}
