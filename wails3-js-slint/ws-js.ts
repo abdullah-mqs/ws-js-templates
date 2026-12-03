@@ -57,6 +57,60 @@ const unwrap = <T = PlainValue>(raw: string): T => {
   return parsed.v as T;
 };
 
+// ---------------------------------------------------------------------------
+// Slint imports: App.slint se shuru karke relative imports fetch karta hai
+// ---------------------------------------------------------------------------
+
+// Comments hata kar imports dhoondta hai, taake comment wali import ignore ho.
+function stripComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+}
+
+function dirOf(p: string): string {
+  return p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
+}
+
+function joinPath(dir: string, rel: string): string {
+  const out: string[] = [];
+  for (const part of (dir ? dir + "/" + rel : rel).split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") out.pop();
+    else out.push(part);
+  }
+  return out.join("/");
+}
+
+// Return: { "ui/App.slint": "...", "ui/style/Theme.slint": "..." }
+export async function collectSlintFiles(
+  entryPath: string,
+  entrySource: string
+): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  const seen = new Set<string>([entryPath]);
+  const queue: [string, string][] = [[entryPath, entrySource]];
+  const importRe = /import\s+(?:[^;]*?\s+from\s+)?["']([^"']+\.slint)["']/g;
+
+  while (queue.length > 0) {
+    const [path, source] = queue.shift()!;
+    files[path] = source;
+    for (const m of stripComments(source).matchAll(importRe)) {
+      const spec = m[1];
+      if (spec.startsWith("std-widgets") || spec.startsWith("@")) continue; // built-in
+      const target = joinPath(dirOf(path), spec);
+      if (seen.has(target)) continue;
+      seen.add(target);
+      const res = await fetch("./" + target);
+      if (!res.ok) {
+        throw new Error(
+          `import '${spec}' (${path} se) nahi mila: HTTP ${res.status}`
+        );
+      }
+      queue.push([target, await res.text()]);
+    }
+  }
+  return files;
+}
+
 export class WsJs {
   static async boot(): Promise<WsJs> {
     await init();
@@ -64,9 +118,10 @@ export class WsJs {
     return new WsJs();
   }
 
-  // Lifecycle
-  load(source: string, path = "app.slint"): Promise<string> {
-    return core.load_slint(source, path);
+  // Lifecycle: App.slint aur uski saari imports load karta hai
+  async load(source: string, path = "app.slint"): Promise<string> {
+    const files = await collectSlintFiles(path, source);
+    return core.load_slint(source, path, JSON.stringify(files));
   }
   run(): void {
     core.run_ui();
@@ -120,7 +175,7 @@ export class WsJs {
 
   // Root getter (JSON parse ke baad type sahi hota hai, isliye ek hi get kaafi hai)
   get<T = PlainValue>(c: string, n: string): T {
-    return unwrap < T > (core.get_property(c, n));
+    return unwrap<T>(core.get_property(c, n));
   }
 
   // Globals ("Global.property")
@@ -131,7 +186,7 @@ export class WsJs {
     core.set_global_property(name, wire("enum", value));
   }
   getGlobal<T = PlainValue>(name: string): T {
-    return unwrap < T > (core.get_global_property(name));
+    return unwrap<T>(core.get_global_property(name));
   }
 
   // Callbacks: handler ko plain args ka array milta hai
@@ -145,7 +200,7 @@ export class WsJs {
   // Slint function call (Go -> Slint). args plain JS values hain.
   invoke<T = PlainValue>(c: string, n: string, args: PlainValue[] = []): T {
     const tagged: Tagged[] = args.map((a) => ({ t: infer(a), v: a }));
-    return unwrap < T > (core.invoke_method(c, n, JSON.stringify(tagged)));
+    return unwrap<T>(core.invoke_method(c, n, JSON.stringify(tagged)));
   }
 
   // Event (Go -> Slint, ek argument ke saath)
@@ -161,7 +216,7 @@ export class WsJs {
     core.model_set(m, index, wire(infer(item), item));
   }
   modelGet<T = PlainValue>(m: string, index: number): T {
-    return unwrap < T > (core.model_get(m, index));
+    return unwrap<T>(core.model_get(m, index));
   }
   modelRemove(m: string, index: number): void {
     core.model_remove(m, index);
@@ -177,3 +232,4 @@ export class WsJs {
 }
 
 export type { InitOutput };
+

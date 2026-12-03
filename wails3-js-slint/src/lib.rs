@@ -6,6 +6,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
 
 use serde_json::{Map, Value as Json, json};
 use slint::{Brush, Color, ComponentHandle, LogicalSize, Model, ModelRc, SharedString, VecModel};
@@ -42,12 +45,23 @@ pub fn init_panic_hook() {
     console_error_panic_hook::set_once();
 }
 
-/// `.slint` source compile karke pehla exported component banata hai. Component ka naam deta hai.
+/// Source compile karta hai. files_json mein wo saari imported .slint files hain jo JS ne fetch ki hain.
 #[wasm_bindgen]
-pub async fn load_slint(source: String, path: String) -> Result<String, JsValue> {
+pub async fn load_slint(source: String, path: String, files_json: String) -> Result<String, JsValue> {
+    let files: HashMap<String, String> = serde_json::from_str(&files_json).map_err(js_err)?;
+    let files: HashMap<String, String> = files
+        .into_iter()
+        .map(|(k, v)| (normalize(&k), v))
+        .collect();
+
     let mut compiler = Compiler::default();
     compiler.set_edition((1, 19));
     compiler.set_style("cosmic".into());
+    compiler.set_file_loader(move |import: &Path| -> Pin<Box<dyn Future<Output = Option<std::io::Result<String>>>>> {
+        let found = lookup(&files, import);
+        Box::pin(async move { found.map(Ok::<String, std::io::Error>) })
+    });
+
     let compiled = compiler.build_from_source(source, PathBuf::from(path)).await;
     if compiled.has_errors() {
         let msgs: Vec<String> = compiled.diagnostics().map(|d| d.to_string()).collect();
@@ -70,6 +84,34 @@ pub async fn load_slint(source: String, path: String) -> Result<String, JsValue>
         })
     });
     Ok(name)
+}
+
+/// Slint ke import path ko file map ki key se match karne layak banata hai (./ aur ../ hata kar).
+fn normalize(p: &str) -> String {
+    let unified = p.replace('\\', "/");
+    let mut out: Vec<&str> = Vec::new();
+    for part in unified.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out.join("/")
+}
+
+/// Import path ko JS ki files mein dhoondta hai. Na mile to None, taake Slint ka built-in resolution chale (std-widgets ke liye).
+fn lookup(files: &HashMap<String, String>, import: &Path) -> Option<String> {
+    let want = normalize(&import.to_string_lossy());
+    if let Some(src) = files.get(&want) {
+        return Some(src.clone());
+    }
+    files
+        .iter()
+        .find(|(key, _)| want.ends_with(&format!("/{key}")))
+        .map(|(_, src)| src.clone())
 }
 
 /// UI dikhata hai. Browser mein run() exception throw karta hai, jo normal hai, is liye ignore karte hain.
@@ -510,3 +552,4 @@ fn tagged_json(v: &Value) -> Result<String, String> {
     };
     Ok(json!({ "t": tag, "v": value_to_json(v)? }).to_string())
 }
+
